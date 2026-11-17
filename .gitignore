@@ -1,0 +1,7 @@
+data/
+weights/
+outputs/
+configs/paths.yaml
+__pycache__/
+*.pyc
+.venv/

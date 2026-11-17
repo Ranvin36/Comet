@@ -1,0 +1,3 @@
+[submodule "third-party/blurball"]
+	path = third-party/blurball
+	url = https://github.com/cogsys-tuebingen/blurball.git
