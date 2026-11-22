@@ -1,6 +1,7 @@
 from model import load_blurball, REPO_ROOT
 from preprocess import preprocess
 from postprocess import heatmap_to_detection
+from ends import add_ends
 from collections import deque
 import yaml
 import torch
@@ -99,7 +100,12 @@ def write_csv(results, csv_path):
         "cy",
         "half_length",
         "angle",
-        "confidence"
+        "confidence",
+        "start_x",
+        "start_y",
+        "finish_x",
+        "finish_y",
+        "order_known"
     ]
 
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
@@ -115,7 +121,7 @@ if __name__ == "__main__":
 
     detections = detect_video(paths["test_video"], device, blurball)
     detected_count = sum(result["detected"] for result in detections)
-
+    detections = add_ends(detections)
     out_dir = REPO_ROOT / "outputs"
     out_dir.mkdir(exist_ok=True)
     write_csv(detections, out_dir / "22_001.csv")
