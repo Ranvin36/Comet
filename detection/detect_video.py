@@ -1,6 +1,7 @@
 from model import load_blurball, REPO_ROOT
 from preprocess import preprocess
 from postprocess import heatmap_to_detection
+from filters import remove_static
 from ends import add_ends
 from collections import deque
 import yaml
@@ -120,6 +121,7 @@ if __name__ == "__main__":
     blurball = load_blurball(paths["blurball_weights"], device)
 
     detections = detect_video(paths["test_video"], device, blurball)
+    detections = remove_static(detections, R=5, K=5, N=3)
     detected_count = sum(result["detected"] for result in detections)
     detections = add_ends(detections)
     out_dir = REPO_ROOT / "outputs"
