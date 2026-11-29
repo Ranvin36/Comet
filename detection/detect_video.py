@@ -9,20 +9,23 @@ import torch
 import cv2
 import csv
 
-def detect_video(video_path, device, blurball, threshold=0.7, step=1):
-    cap = cv2.VideoCapture(str(video_path))
-    window = deque(maxlen=3)
-    candidates = {}
-    frame_index = -1
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    
+def _video_frames(cap):
     while True:
         ok, frame = cap.read()
         if not ok:
             break
+        yield frame
 
+
+def detect_frames(frames, device, blurball, threshold=0.7, step=1):
+    window = deque(maxlen=3)
+    candidates = {}
+    frame_index = -1
+    width = height = 0
+
+    for frame in frames:
         frame_index += 1
+        height, width = frame.shape[:2]
         window.append(frame)
         first = frame_index - 2
 
@@ -41,8 +44,6 @@ def detect_video(video_path, device, blurball, threshold=0.7, step=1):
                 )
                 if detection is not None:
                     candidates.setdefault(first + i, []).append(detection)
-
-    cap.release()
 
     results = []
     previous_center = None
@@ -93,22 +94,31 @@ def detect_video(video_path, device, blurball, threshold=0.7, step=1):
     return results
 
 
-def write_csv(results, csv_path):
-    fieldnames = [
-        "frame",
-        "detected",
-        "cx",
-        "cy",
-        "half_length",
-        "angle",
-        "confidence",
-        "start_x",
-        "start_y",
-        "finish_x",
-        "finish_y",
-        "order_known"
-    ]
+def detect_video(video_path, device, blurball, threshold=0.7, step=1):
+    cap = cv2.VideoCapture(str(video_path))
+    try:
+        return detect_frames(_video_frames(cap), device, blurball, threshold, step)
+    finally:
+        cap.release()
 
+
+DETECTION_FIELDS = [
+    "frame",
+    "detected",
+    "cx",
+    "cy",
+    "half_length",
+    "angle",
+    "confidence",
+    "start_x",
+    "start_y",
+    "finish_x",
+    "finish_y",
+    "order_known"
+]
+
+
+def write_csv(results, csv_path, fieldnames=DETECTION_FIELDS):
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
