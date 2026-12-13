@@ -9,14 +9,18 @@ from preprocess import read_frames, preprocess
 def heatmap_to_detection(heatmap, threshold = 0.7):
     # Convert the heatmap to actual details of the streak -> angle, half-length, confidence and score.
     heatmap_max = heatmap.max()
+    # reject the weak heatmaps
     if heatmap_max <= threshold:
         return None
 
+    # Apply threshold to the heatmap to create a binary mask 
     _, mask = cv2.threshold(heatmap, threshold, 1, cv2.THRESH_BINARY)
+    # Find connected components in the binary mask to identify distinct blobs
     n_labels, labels = cv2.connectedComponents(mask.astype(np.uint8))
     best_k = 0
     max_score = 0
 
+    # Iterate through each blob to find the one with the highest score based on the heatmap values
     for k in range(1, n_labels):
         ys, xs = np.where(labels == k)  
         score = heatmap[ys, xs].sum()
@@ -24,6 +28,7 @@ def heatmap_to_detection(heatmap, threshold = 0.7):
             max_score = score
             best_k = k
 
+    #  Calculate the center of mass (cx, cy) of the best blob using the heatmap values as weights
     ys, xs = np.where(labels == best_k)
     w = heatmap[ys, xs]
     cx = (xs * w).sum() / w.sum()
@@ -31,8 +36,8 @@ def heatmap_to_detection(heatmap, threshold = 0.7):
 
     blob = (labels == best_k).astype(np.uint8)
     m = cv2.moments(blob, binaryImage=True)
-    # arctan2 handles every case itself: a round blob (mu11 = 0, mu20 = mu02) gives 0,
-    # and a blob tilted at exactly 45 degrees (mu20 = mu02, mu11 != 0) gives 45.
+    #  compares the left–right spread, the up–down spread and the tilt, and works out which direction the blob is stretched in
+    # a blob tilted at exactly 45 degrees (mu20 = mu02, mu11 != 0) gives 45.
     # BlurBall's own code forces 0 whenever mu20 = mu02, which is wrong for the 45-degree case.
     angle = np.degrees(0.5 * np.arctan2(2 * m["mu11"], m["mu20"] - m["mu02"]))
 
@@ -44,7 +49,7 @@ def heatmap_to_detection(heatmap, threshold = 0.7):
     return {
     "cx": cx,                     
     "cy": cy,
-    "angle": angle,              
+    "angle": angle,               
     "half_length": half_length,   
     "confidence": w.max(),        
     "score": max_score,        
@@ -52,8 +57,10 @@ def heatmap_to_detection(heatmap, threshold = 0.7):
 
 
 if __name__ == "__main__":
+    # Load configuration paths from the YAML file
     paths = yaml.safe_load(open(REPO_ROOT / "configs" / "paths.yaml"))
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")   
+    # Load the BlurBall model with the specified weights and device
     blurball = load_blurball(paths["blurball_weights"], device)
 
     frames = read_frames(paths["test_video"], first_frame=395, num_frames=3)

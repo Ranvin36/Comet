@@ -26,7 +26,10 @@ ERROR_FIELDS = [
     "finish_along_px",
     "finish_across_px",
     "order_correct",
+    "label_conflict",
+    "status",
 ]
+STATUSES = ("hit", "wrong_blob", "miss", "false_detection", "empty")
 TRUST_FIELDS = [
     "end",
     "length_bin",
@@ -34,8 +37,8 @@ TRUST_FIELDS = [
     "along_bias_px",
     "sigma_along_px",
     "sigma_across_px",
-    "gross_rate",
     "wrong_order_excluded",
+    "wrong_blob_excluded",
 ]
 # Upper edge of each predicted half-length bin, in px.
 LENGTH_BINS = (("<=4", 4), ("4-10", 10), (">10", math.inf))
@@ -70,9 +73,30 @@ def summarise(errors):
     print(f"finish | {describe(finish_errors)}")
     if order_judged:
         correct = sum(order_judged)
-        print(f"order  | {correct}/{len(order_judged)} correct ({100 * correct / len(order_judged):.1f}%)")
+        print(f"order  | {correct}/{len(order_judged)} correct ({100 * correct / len(order_judged):.1f}%) raw")
+        consistent = [
+            e["order_correct"] for e in errors
+            if e["order_correct"] is not None and e["label_conflict"] is False
+        ]
+        if consistent:
+            print(
+                f"order  | {sum(consistent)}/{len(consistent)} correct "
+                f"({100 * sum(consistent) / len(consistent):.1f}%) on labels that agree with their own motion"
+            )
     else:
         print("order  | none judged")
+
+    counts = {status: sum(e["status"] == status for e in errors) for status in STATUSES}
+    visible = counts["hit"] + counts["wrong_blob"] + counts["miss"]
+    not_visible = counts["false_detection"] + counts["empty"]
+    both_detected = counts["hit"] + counts["wrong_blob"]
+    print("frames | " + " | ".join(f"{status} {counts[status]}" for status in STATUSES))
+    if visible:
+        print(f"miss rate            | {counts['miss']}/{visible} visible frames ({100 * counts['miss'] / visible:.1f}%)")
+    if not_visible:
+        print(f"false detection rate | {counts['false_detection']}/{not_visible} empty frames ({100 * counts['false_detection'] / not_visible:.1f}%)")
+    if both_detected:
+        print(f"wrong blob rate      | {counts['wrong_blob']}/{both_detected} detected frames ({100 * counts['wrong_blob'] / both_detected:.1f}%)")
 
 
 def _parse_float(text):
@@ -133,7 +157,8 @@ def robust_sigma(values):
 def trust_table(errors):
     """sigma along and across the streak, per end and predicted half-length bin.
 
-    Frames with a known but wrong order are left out of sigma and counted instead.
+    Failures, not noise, are left out of sigma and counted instead:
+    frames with a known but wrong order, and gross errors (status "wrong_blob").
     """
     rows = []
     for end in ("start", "finish"):
@@ -142,10 +167,14 @@ def trust_table(errors):
                 e for e in errors
                 if e[f"{end}_along_px"] is not None and length_bin(e["pred_half_length"]) == name
             ]
-            usable = [e for e in in_bin if e["order_correct"] is not False]
+            wrong_order = [e for e in in_bin if e["order_correct"] is False]
+            wrong_blob = [e for e in in_bin if e["status"] == "wrong_blob"]
+            usable = [
+                e for e in in_bin
+                if e["order_correct"] is not False and e["status"] != "wrong_blob"
+            ]
             along = [e[f"{end}_along_px"] for e in usable]
             across = [e[f"{end}_across_px"] for e in usable]
-            gross = [e[f"{end}_error_px"] > GROSS_ERROR_PX for e in usable]
             rows.append({
                 "end": end,
                 "length_bin": name,
@@ -153,15 +182,15 @@ def trust_table(errors):
                 "along_bias_px": float(np.median(along)) if along else None,
                 "sigma_along_px": robust_sigma(along) if along else None,
                 "sigma_across_px": robust_sigma(across) if across else None,
-                "gross_rate": sum(gross) / len(gross) if gross else None,
-                "wrong_order_excluded": len(in_bin) - len(usable),
+                "wrong_order_excluded": len(wrong_order),
+                "wrong_blob_excluded": len(wrong_blob),
             })
     return rows
 
 
 def print_trust_table(rows):
     print("\n=== Trust table (predicted half-length bins, robust sigma) ===")
-    print(f"{'end':<7}{'bin':<6}{'n':>7}{'bias along':>12}{'σ along':>10}{'σ across':>10}{'gross':>8}{'wrong order':>13}")
+    print(f"{'end':<7}{'bin':<6}{'n':>7}{'bias along':>12}{'σ along':>10}{'σ across':>10}{'wrong order':>13}{'wrong blob':>12}")
     for r in rows:
         if r["n"] == 0:
             print(f"{r['end']:<7}{r['length_bin']:<6}{0:>7}")
@@ -169,7 +198,7 @@ def print_trust_table(rows):
         print(
             f"{r['end']:<7}{r['length_bin']:<6}{r['n']:>7}"
             f"{r['along_bias_px']:>12.2f}{r['sigma_along_px']:>10.2f}{r['sigma_across_px']:>10.2f}"
-            f"{100 * r['gross_rate']:>7.1f}%{r['wrong_order_excluded']:>13}"
+            f"{r['wrong_order_excluded']:>13}{r['wrong_blob_excluded']:>12}"
         )
 
 
@@ -241,6 +270,28 @@ def streak_direction(our_start, our_finish, angle_deg):
     return dx / length, dy / length
 
 
+def label_conflict(labels_by_frame, frame):
+    """True if the label's theta points against the label's own centre motion.
+
+    Motion runs from the previous to the next visible label (or to one neighbour if
+    only one is visible). None if neither neighbour is visible.
+    """
+    label = labels_by_frame[frame]
+    prev = labels_by_frame.get(frame - 1)
+    nxt = labels_by_frame.get(frame + 1)
+    prev = prev if prev is not None and prev["detected"] else None
+    nxt = nxt if nxt is not None and nxt["detected"] else None
+    if prev is None and nxt is None:
+        return None
+    before = prev if prev is not None else label
+    after = nxt if nxt is not None else label
+    motion_x = after["cx"] - before["cx"]
+    motion_y = after["cy"] - before["cy"]
+    axis_x = label["finish_x"] - label["start_x"]
+    axis_y = label["finish_y"] - label["start_y"]
+    return motion_x * axis_x + motion_y * axis_y < 0
+
+
 def compare_ends(detections, true_labels):
     if len(detections) != len(true_labels):
         raise ValueError(
@@ -254,10 +305,18 @@ def compare_ends(detections, true_labels):
         row = {field: None for field in ERROR_FIELDS}
         row["frame"] = pred["frame"]
         true_label = labels_by_frame.get(pred["frame"])
-        if true_label is None or not true_label["detected"] or not pred["detected"]:
+        label_visible = true_label is not None and true_label["detected"]
+        if not label_visible or not pred["detected"]:
+            if label_visible:
+                row["status"] = "miss"
+            elif pred["detected"]:
+                row["status"] = "false_detection"
+            else:
+                row["status"] = "empty"
             comparisons.append(row)
             continue
 
+        row["label_conflict"] = label_conflict(labels_by_frame, pred["frame"])
         our_start = (pred["start_x"], pred["start_y"])
         our_finish = (pred["finish_x"], pred["finish_y"])
         true_start = (true_label["start_x"], true_label["start_y"])
@@ -282,6 +341,15 @@ def compare_ends(detections, true_labels):
         row["finish_error_px"] = math.dist(our_finish, true_finish)
         row["start_along_px"], row["start_across_px"] = split_error(our_start, true_start, direction)
         row["finish_along_px"], row["finish_across_px"] = split_error(our_finish, true_finish, direction)
+        # Both say "ball", but if the ends are far off whichever way round we pair
+        # them, we picked the wrong blob. Trying the swap first stops a long streak
+        # with start and finish swapped (right blob, wrong order) counting as one.
+        worst_direct = max(row["start_error_px"], row["finish_error_px"])
+        worst_swapped = max(
+            math.dist(our_start, true_finish), math.dist(our_finish, true_start)
+        )
+        is_wrong_blob = min(worst_direct, worst_swapped) > GROSS_ERROR_PX
+        row["status"] = "wrong_blob" if is_wrong_blob else "hit"
 
         comparisons.append(row)
 

@@ -16,9 +16,11 @@ from models.blurball import BlurBall
 
 
 def load_blurball(weights_path, device):
+    # Load the blurball configuration , blurball expects  a nested config object with both dictionary style and attribute style access to the configuration values
     config = OmegaConf.load(BLURBALL_SRC / "configs" / "model" / "blurball.yaml")
-    
+
     model = BlurBall(config)
+    # Load the models weights from the checkpoint file, copies the values into the blurball model
     checkpoint = torch.load(weights_path, map_location=device, weights_only=False)
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()

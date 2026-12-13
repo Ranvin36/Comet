@@ -12,15 +12,17 @@ TRANSFORM = T.Compose([
 
 def read_frames(video_path,first_frame, num_frames=3):
     frames = []
+    # Open the video file 
     cap = cv2.VideoCapture(str(video_path))
+    # Moves to the requested frame in the video
     cap.set(cv2.CAP_PROP_POS_FRAMES, first_frame)
-
+    # Read three frames from the starting position since blurball's model is configured for 3 input frames
     for i in range(num_frames):
         ok, frame = cap.read()
         if not ok:
             raise ValueError(f"Could not read frame {first_frame + i} from video {video_path}")
         frames.append(frame)
-
+    
     cap.release()
     return frames
 
@@ -35,8 +37,10 @@ def preprocess(frames):
             f"Frame must have a 16:9 aspect ratio, got {width}x{height}"
         )
 
+    # Scale the frames to the required size
     scale_x = 512 / width
     scale_y = 288 / height
+    # The transformation matrix for resizing the frames to 512x288 pixels.
     matrix = np.array([
         [scale_x, 0, 0],
         [0, scale_y, 0]
@@ -44,9 +48,11 @@ def preprocess(frames):
 
     preprocessed_frames = []
     for frame in frames:
+        # Convert the frame from BGR to RGB color space since OpenCV reads images in BGR format.
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        # Resize the frame to 512x288 pixels using the transformation matrix. 
         frame = cv2.warpAffine(
-            frame, 
+            frame,  
             matrix,
             (512, 288), 
             flags=cv2.INTER_LINEAR)
@@ -57,25 +63,31 @@ def preprocess(frames):
 
 
 if __name__ == "__main__":
+    # Load configuration paths from the YAML file
     paths = yaml.safe_load(open(REPO_ROOT / "configs" / "paths.yaml"))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    # Load the BlurBall model with the specified weights and device
     blurball = load_blurball(paths["blurball_weights"], device)
 
     frames = read_frames(paths["test_video"], first_frame=395, num_frames=3)
     x = preprocess(frames).to(device)
     with torch.no_grad():
+        # Run the preprocessed frames through the BlurBall model to get the output heatmap
         y = blurball(x)
     print(y[0].shape)
-
+    # Get the heatmap for the second channel (index 1) and apply the sigmoid function to get values between 0 and 1
     heatmap = y[0].sigmoid()[0,1]
     print(heatmap.max().item())
+    # Find the coordinates of the maximum value in the heatmap, which indicates the most likely location of the detected object
     row, col = divmod(heatmap.argmax().item(), 512)
     print(col, row)
 
+    # Convert the heatmap to a numpy array and resize it to the original video resolution
     hm = heatmap.detach().cpu().numpy()
     hm = cv2.resize(hm, (1280, 720))
     hm = (hm * 255).astype(np.uint8)
 
+    # Create a color map from the heatmap and overlay it on the original frame for visualization
     coloured = cv2.applyColorMap(hm, cv2.COLORMAP_JET)
     overlay = cv2.addWeighted(frames[1], 0.6, coloured, 0.4, 0)
 

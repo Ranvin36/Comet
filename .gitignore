@@ -5,3 +5,4 @@ configs/paths.yaml
 __pycache__/
 *.pyc
 .venv/
+tradeoff_decisions.txt
